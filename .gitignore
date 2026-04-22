@@ -1,0 +1,52 @@
+# Environment and secrets
+.env
+.env.*
+*.pem
+*.key
+
+# IDE configuration
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Python version manager
+.python-version
+.venv/
+venv/
+ENV/
+
+# Package manager
+uv.lock
+
+# Data files
+*.xlsx
+*.xls
+*.csv
+*.json
+!pyproject.toml
+
+# Logs
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+*.spec
+
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+!data-example.xlsx
