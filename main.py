@@ -37,23 +37,53 @@ def load_or_ask_api_key():
     return api_key
 
 
-def get_embeddings(texts, api_key, model_name, dimension):
+def get_embeddings(texts, api_key, model_name, dimension, batch_size=10, max_tokens=8192):
+    """分批次获取文本向量，支持批量处理和 Token 限制"""
+    import tiktoken
     dashscope.api_key = api_key
+
+    # 初始化 tokenizer（用于计算 Token 数，使用 cl100k_base 编码器）
     try:
-        resp = dashscope.TextEmbedding.call(
-            model=model_name,
-            input=texts,
-            dimension=dimension
-        )
-        if resp.status_code != 200:
-            raise Exception(resp.message)
-        return np.array([item['embedding'] for item in resp.output['embeddings']])
-    except Exception as e:
-        print(f"\n❌ API 调用失败: {e}")
-        # 如果是 Key 错误，建议用户检查保存的文件
-        if "Authentication" in str(e):
-            print(f"💡 提示：如果 API Key 填写错误，请手动修改或删除 {CONFIG_FILE} 文件。")
-        sys.exit(1)
+        encoding = tiktoken.get_encoding("cl100k_base")
+    except Exception:
+        encoding = None  # 如果失败则跳过 Token 截断
+
+    # 截断超长文本
+    def truncate_text(text, max_tokens):
+        if encoding is None:
+            return text
+        tokens = encoding.encode(text)
+        if len(tokens) > max_tokens:
+            return encoding.decode(tokens[:max_tokens])
+        return text
+
+    # 分批处理
+    all_embeddings = []
+    total = len(texts)
+
+    for i in range(0, total, batch_size):
+        batch = texts[i:i + batch_size]
+        # 截断每条文本
+        batch = [truncate_text(t, max_tokens) for t in batch]
+
+        print(f"  处理中... {min(i + batch_size, total)}/{total}")
+
+        try:
+            resp = dashscope.TextEmbedding.call(
+                model=model_name,
+                input=batch,
+                dimension=dimension
+            )
+            if resp.status_code != 200:
+                raise Exception(resp.message)
+            all_embeddings.extend([item['embedding'] for item in resp.output['embeddings']])
+        except Exception as e:
+            print(f"\n❌ API 调用失败: {e}")
+            if "Authentication" in str(e):
+                print(f"💡 提示：如果 API Key 填写错误，请手动修改或删除 {CONFIG_FILE} 文件。")
+            sys.exit(1)
+
+    return np.array(all_embeddings)
 
 
 def is_float(value):
