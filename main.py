@@ -4,6 +4,7 @@ import numpy as np
 import dashscope
 from sklearn.cluster import KMeans, DBSCAN
 from sklearn.preprocessing import normalize
+from sklearn.metrics.pairwise import cosine_similarity
 import sys
 import os
 from datetime import datetime
@@ -324,25 +325,153 @@ def step_cluster():
         print(f"❌ 保存失败: {e}")
 
 
+def step_similarity():
+    """步骤三：余弦相似度"""
+    print(f"\n{'='*10} 余弦相似度 {'='*10}\n")
+
+    # --- 1. 加载向量文件 ---
+    vectors_file = questionary.path("1. 请输入向量文件路径 (.npy) (ESC返回):").ask()
+    if vectors_file is None or not os.path.exists(vectors_file):
+        return
+
+    meta_file = questionary.path("2. 请输入元数据文件路径 (.csv) (ESC返回):").ask()
+    if meta_file is None or not os.path.exists(meta_file):
+        return
+
+    try:
+        embeddings = np.load(vectors_file)
+        meta_df = pd.read_csv(meta_file, encoding='utf-8')
+        texts = meta_df['text'].astype(str).tolist()
+    except Exception as e:
+        print(f"❌ 加载失败: {e}"); return
+
+    if len(texts) != len(embeddings):
+        print("❌ 向量数量与文本数量不匹配"); return
+
+    print(f"📊 已加载 {len(texts)} 条数据")
+
+    def select_texts(title, texts):
+        """可搜索的多选文本选择，支持 ESC 返回上一步"""
+        print(f"\n--- {title} ---")
+        selected = set()
+
+        while True:
+            search_key = questionary.text("输入关键词搜索 (回车确认，q完成选择，ESC取消):").ask()
+            if search_key is None:  # ESC pressed
+                return None
+
+            if search_key.lower() == 'q':
+                if not selected:
+                    print("  ⚠️ 请先选择至少一条文本")
+                    continue
+                break
+
+            display_texts = [(i, t) for i, t in enumerate(texts)
+                             if search_key == "" or search_key.lower() in t.lower()]
+
+            if not display_texts:
+                print("  ⚠️ 没有找到匹配的文本")
+                continue
+
+            print(f"  找到 {len(display_texts)} 条匹配，当前已选 {len(selected)} 条")
+
+            choices = [questionary.Choice(f"[{i+1}] {text[:40]}", value=i) for i, text in display_texts]
+            page_selected = questionary.checkbox(
+                "空格选中，回车确认，a全选 (ESC取消选择):",
+                choices=choices
+            ).ask()
+
+            if page_selected is None:  # ESC pressed
+                continue  # 不清除已选择的内容
+
+            if page_selected:
+                selected.update(page_selected)
+                print(f"  ✅ 已选择 {len(selected)} 条")
+
+        if not selected:
+            print("❌ 未选择任何文本"); return None
+
+        print(f"📌 最终选择 {len(selected)} 条文本")
+        return list(selected)
+
+    selected_a = select_texts("选择第一批文本", texts)
+    if selected_a is None:
+        return
+
+    selected_b = select_texts("选择第二批文本", texts)
+    if selected_b is None:
+        return
+
+    # --- 5. 计算余弦相似度 ---
+    print(f"\n⏳ 正在计算 {len(selected_a)} × {len(selected_b)} 相似度矩阵...")
+    vec_a = embeddings[selected_a]
+    vec_b = embeddings[selected_b]
+
+    sim_matrix = cosine_similarity(vec_a, vec_b)
+
+    # --- 6. 整理结果 ---
+    results = []
+    for i, idx_a in enumerate(selected_a):
+        for j, idx_b in enumerate(selected_b):
+            results.append((idx_a + 1, texts[idx_a], idx_b + 1, texts[idx_b], sim_matrix[i, j]))
+
+    # 先按第一批文本序号排序，再按相似度降序
+    results.sort(key=lambda x: (x[0], -x[4]))
+
+    # --- 7. 输出结果 ---
+    print("\n" + "=" * 80)
+    print(f"{'排名':^4} | {'相似度':^8} | {'文本A':^30} | {'文本B':^30}")
+    print("-" * 80)
+
+    preview = results[:10]
+    for rank, (idx_a, text_a, idx_b, text_b, sim) in enumerate(preview, 1):
+        text_a_display = text_a[:28] + ".." if len(text_a) > 30 else text_a
+        text_b_display = text_b[:28] + ".." if len(text_b) > 30 else text_b
+        print(f"{rank:^4} | {sim:^8.4f} | [{idx_a}]{text_a_display:<28} | [{idx_b}]{text_b_display:<30}")
+
+    print("=" * 80)
+    if len(results) > 10:
+        print(f"预览前 10 条，共 {len(results)} 个相似度对")
+    else:
+        print(f"共 {len(results)} 个相似度对")
+
+    # 可选：保存到文件
+    if questionary.confirm("是否保存结果到文件?", default=False).ask():
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        output_file = f"SimilarityResult_{timestamp}.xlsx"
+
+        result_df = pd.DataFrame(results, columns=['ID_A', 'Text_A', 'ID_B', 'Text_B', 'Similarity'])
+
+        try:
+            result_df.to_excel(output_file, index=False)
+            print(f"✅ 已保存到: {os.path.abspath(output_file)}")
+        except Exception as e:
+            print(f"❌ 保存失败: {e}")
+
+
 def main():
     print(f"\n{'='*10} 文本语义聚类交互工具 {'='*10}\n")
 
     while True:
         mode = questionary.select(
-            "请选择操作模式 (按 q 退出):",
+            "请选择操作模式:",
             choices=[
                 questionary.Choice("1. 向量计算 (Excel → 向量文件)", value="embed"),
                 questionary.Choice("2. 文本聚类 (向量文件 → 结果)", value="cluster"),
+                questionary.Choice("3. 余弦相似度", value="similarity"),
+                questionary.Choice("q. 退出", value="quit"),
             ]
         ).ask()
 
-        if mode is None:  # user pressed q or escaped
+        if mode is None or mode == "quit":
             break
 
         if mode == "embed":
             step_embed()
-        else:
+        elif mode == "cluster":
             step_cluster()
+        else:
+            step_similarity()
 
         print()  # 空行分隔
 
