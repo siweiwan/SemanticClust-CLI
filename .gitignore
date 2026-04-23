@@ -49,4 +49,5 @@ wheels/
 # Virtual environments
 .venv
 
+*.npy
 !data-example.xlsx
