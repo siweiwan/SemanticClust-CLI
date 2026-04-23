@@ -115,13 +115,23 @@ def step_embed():
         print("\n--- 增量计算模式 ---")
 
         # 加载已有文件
-        existing_vectors_file = questionary.path("请选择已有的向量文件 (.npy):").ask()
-        if not existing_vectors_file or not os.path.exists(existing_vectors_file):
-            print("❌ 向量文件不存在"); return
+        npy_files = [f for f in os.listdir('.') if f.endswith('.npy')]
+        if not npy_files:
+            print("❌ 当前目录没有找到 .npy 文件"); return
 
-        existing_meta_file = questionary.path("请选择已有的元数据文件 (.csv):").ask()
-        if not existing_meta_file or not os.path.exists(existing_meta_file):
-            print("❌ 元数据文件不存在"); return
+        existing_vectors_file = questionary.select(
+            "请选择已有的向量文件 (.npy):",
+            choices=npy_files
+        ).ask()
+
+        csv_files = [f for f in os.listdir('.') if f.endswith('.csv')]
+        if not csv_files:
+            print("❌ 当前目录没有找到 .csv 文件"); return
+
+        existing_meta_file = questionary.select(
+            "请选择已有的元数据文件 (.csv):",
+            choices=csv_files
+        ).ask()
 
         try:
             existing_vectors = np.load(existing_vectors_file)
@@ -238,13 +248,23 @@ def step_cluster():
     print(f"\n{'='*10} 文本聚类 {'='*10}\n")
 
     # --- 1. 加载向量文件 ---
-    vectors_file = questionary.path("1. 请输入向量文件路径 (.npy):").ask()
-    if not vectors_file or not os.path.exists(vectors_file):
-        print("❌ 向量文件不存在"); return
+    npy_files = [f for f in os.listdir('.') if f.endswith('.npy')]
+    if not npy_files:
+        print("❌ 当前目录没有找到 .npy 文件"); return
 
-    meta_file = questionary.path("2. 请输入元数据文件路径 (.csv):").ask()
-    if not meta_file or not os.path.exists(meta_file):
-        print("❌ 元数据文件不存在"); return
+    vectors_file = questionary.select(
+        "1. 选择向量文件 (.npy):",
+        choices=npy_files
+    ).ask()
+
+    csv_files = [f for f in os.listdir('.') if f.endswith('.csv')]
+    if not csv_files:
+        print("❌ 当前目录没有找到 .csv 文件"); return
+
+    meta_file = questionary.select(
+        "2. 选择元数据文件 (.csv):",
+        choices=csv_files
+    ).ask()
 
     try:
         embeddings = np.load(vectors_file)
@@ -330,13 +350,23 @@ def step_similarity():
     print(f"\n{'='*10} 余弦相似度 {'='*10}\n")
 
     # --- 1. 加载向量文件 ---
-    vectors_file = questionary.path("1. 请输入向量文件路径 (.npy) (ESC返回):").ask()
-    if vectors_file is None or not os.path.exists(vectors_file):
-        return
+    npy_files = [f for f in os.listdir('.') if f.endswith('.npy')]
+    if not npy_files:
+        print("❌ 当前目录没有找到 .npy 文件"); return
 
-    meta_file = questionary.path("2. 请输入元数据文件路径 (.csv) (ESC返回):").ask()
-    if meta_file is None or not os.path.exists(meta_file):
-        return
+    vectors_file = questionary.select(
+        "1. 选择向量文件 (.npy):",
+        choices=npy_files
+    ).ask()
+
+    csv_files = [f for f in os.listdir('.') if f.endswith('.csv')]
+    if not csv_files:
+        print("❌ 当前目录没有找到 .csv 文件"); return
+
+    meta_file = questionary.select(
+        "2. 选择元数据文件 (.csv):",
+        choices=csv_files
+    ).ask()
 
     try:
         embeddings = np.load(vectors_file)
@@ -351,16 +381,14 @@ def step_similarity():
     print(f"📊 已加载 {len(texts)} 条数据")
 
     def select_texts(title, texts):
-        """可搜索的多选文本选择，支持 ESC 返回上一步"""
+        """可搜索的多选文本选择"""
         print(f"\n--- {title} ---")
         selected = set()
 
         while True:
-            search_key = questionary.text("输入关键词搜索 (回车确认，q完成选择，ESC取消):").ask()
-            if search_key is None:  # ESC pressed
-                return None
+            search_key = questionary.text("输入关键词搜索 (回车展示列表，f完成选择):").ask()
 
-            if search_key.lower() == 'q':
+            if search_key.lower() == 'f':
                 if not selected:
                     print("  ⚠️ 请先选择至少一条文本")
                     continue
@@ -375,17 +403,24 @@ def step_similarity():
 
             print(f"  找到 {len(display_texts)} 条匹配，当前已选 {len(selected)} 条")
 
-            choices = [questionary.Choice(f"[{i+1}] {text[:40]}", value=i) for i, text in display_texts]
+            choices = []
+            for i, text in display_texts:
+                checked = i in selected
+                choices.append(questionary.Choice(
+                    f"[{i+1}] {text[:40]}",
+                    value=i,
+                    checked=checked
+                ))
+
             page_selected = questionary.checkbox(
-                "空格选中，回车确认，a全选 (ESC取消选择):",
+                "空格选中，回车确认，a全选:",
                 choices=choices
             ).ask()
 
-            if page_selected is None:  # ESC pressed
-                continue  # 不清除已选择的内容
-
-            if page_selected:
-                selected.update(page_selected)
+            if page_selected is not None:
+                # 更新选择状态：保留不在显示列表中的项目，合并当前页面选择
+                display_indices = set(i for i, _ in display_texts)
+                selected = (selected - display_indices) | set(page_selected)
                 print(f"  ✅ 已选择 {len(selected)} 条")
 
         if not selected:
