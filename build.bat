@@ -7,4 +7,4 @@ set VERSION=%VERSION: =%
 
 uv run python -m PyInstaller --onefile --name "SemanticClust-CLI-%VERSION%.exe" main.py
 
-echo Build complete: dist\SemanticClust-CLI.%VERSION%.exe
+echo Build complete: dist\SemanticClust-CLI-%VERSION%.exe
