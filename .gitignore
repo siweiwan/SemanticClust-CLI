@@ -51,3 +51,4 @@ wheels/
 
 *.npy
 !data-example.xlsx
+.claude/
