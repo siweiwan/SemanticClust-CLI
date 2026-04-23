@@ -127,9 +127,10 @@ def step_embed():
     embeddings = normalize(embeddings).astype('float32')
 
     # --- 7. 保存文件 ---
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     base_name = os.path.splitext(os.path.basename(input_file))[0]
-    vectors_file = f"{base_name}_vectors.npy"
-    meta_file = f"{base_name}_meta.csv"
+    vectors_file = f"{base_name}_vectors_{timestamp}.npy"
+    meta_file = f"{base_name}_meta_{timestamp}.csv"
 
     try:
         np.save(vectors_file, embeddings)
