@@ -209,24 +209,28 @@ def step_cluster():
 def main():
     print(f"\n{'='*10} 文本语义聚类交互工具 {'='*10}\n")
 
-    mode = questionary.select(
-        "请选择操作模式:",
-        choices=[
-            questionary.Choice("1. 向量计算 (Excel → 向量文件)", value="embed"),
-            questionary.Choice("2. 文本聚类 (向量文件 → 结果)", value="cluster"),
-        ]
-    ).ask()
+    while True:
+        mode = questionary.select(
+            "请选择操作模式 (按 q 退出):",
+            choices=[
+                questionary.Choice("1. 向量计算 (Excel → 向量文件)", value="embed"),
+                questionary.Choice("2. 文本聚类 (向量文件 → 结果)", value="cluster"),
+            ]
+        ).ask()
 
-    if mode == "embed":
-        step_embed()
-    else:
-        step_cluster()
+        if mode is None:  # user pressed q or escaped
+            break
 
-    input("\n按 Enter 键退出...")
+        if mode == "embed":
+            step_embed()
+        else:
+            step_cluster()
+
+        print()  # 空行分隔
 
 
 if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\n👋 用户手动退出")
+        print("\n👋 再见！")
