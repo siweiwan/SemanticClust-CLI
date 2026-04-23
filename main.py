@@ -98,51 +98,138 @@ def step_embed():
     """步骤一：向量计算"""
     print(f"\n{'='*10} 向量计算 {'='*10}\n")
 
-    # --- 1. API 配置 ---
+    # --- 1. 选择计算模式 ---
+    embed_mode = questionary.select(
+        "请选择向量计算模式:",
+        choices=[
+            questionary.Choice("1. 全量计算", value="full"),
+            questionary.Choice("2. 增量计算（追加到已有文件）", value="incremental"),
+        ]
+    ).ask()
+
     api_key = load_or_ask_api_key()
 
-    model_name = questionary.text("2. 请输入模型名称:", default="text-embedding-v4").ask()
-    dim_str = questionary.text("3. 请输入维度 (dimension):", default="1024").ask()
-    dimension = int(dim_str) if dim_str.isdigit() else 1024
+    if embed_mode == "incremental":
+        # --- 增量计算 ---
+        print("\n--- 增量计算模式 ---")
 
-    # --- 4. 文件配置 ---
-    input_file = questionary.path("4. 请输入或拖入 Excel 文件路径:").ask()
-    if not input_file or not os.path.exists(input_file):
-        print("❌ 文件不存在"); return
+        # 加载已有文件
+        existing_vectors_file = questionary.path("请选择已有的向量文件 (.npy):").ask()
+        if not existing_vectors_file or not os.path.exists(existing_vectors_file):
+            print("❌ 向量文件不存在"); return
 
-    # --- 5. 读取数据 ---
-    print("\n⏳ 正在读取 Excel 数据...")
-    try:
-        df = pd.read_excel(input_file, usecols=[0]).dropna()
-        texts = df.iloc[:, 0].astype(str).tolist()
-    except Exception as e:
-        print(f"❌ 读取失败: {e}"); return
+        existing_meta_file = questionary.path("请选择已有的元数据文件 (.csv):").ask()
+        if not existing_meta_file or not os.path.exists(existing_meta_file):
+            print("❌ 元数据文件不存在"); return
 
-    if not texts:
-        print("❌ 文件中没有有效文本"); return
+        try:
+            existing_vectors = np.load(existing_vectors_file)
+            existing_meta = pd.read_csv(existing_meta_file, encoding='utf-8')
+        except Exception as e:
+            print(f"❌ 加载失败: {e}"); return
 
-    # --- 6. 计算向量 ---
-    print(f"📡 正在获取向量 (共 {len(texts)} 条)...")
-    embeddings = get_embeddings(texts, api_key, model_name, dimension)
-    embeddings = normalize(embeddings).astype('float32')
+        # 自动继承配置（兼容旧格式文件）
+        if 'model_name' in existing_meta.columns and 'dimension' in existing_meta.columns:
+            model_name = existing_meta['model_name'].iloc[0]
+            dimension = int(existing_meta['dimension'].iloc[0])
+            print(f"✅ 已继承配置: model={model_name}, dimension={dimension}")
+        else:
+            print("⚠️  元数据文件不包含模型配置信息，请重新输入:")
+            model_name = questionary.text("  模型名称:", default="text-embedding-v4").ask()
+            dim_str = questionary.text("  维度 (dimension):", default="1024").ask()
+            dimension = int(dim_str) if dim_str.isdigit() else 1024
 
-    # --- 7. 保存文件 ---
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    base_name = os.path.splitext(os.path.basename(input_file))[0]
-    vectors_file = f"{base_name}_vectors_{timestamp}.npy"
-    meta_file = f"{base_name}_meta_{timestamp}.csv"
+        # 读取新数据
+        input_file = questionary.path("请输入新增的 Excel 文件路径:").ask()
+        if not input_file or not os.path.exists(input_file):
+            print("❌ 文件不存在"); return
 
-    try:
-        np.save(vectors_file, embeddings)
-        pd.DataFrame({"text": texts}).to_csv(meta_file, index=False, encoding='utf-8')
+        try:
+            df = pd.read_excel(input_file, usecols=[0]).dropna()
+            new_texts = df.iloc[:, 0].astype(str).tolist()
+        except Exception as e:
+            print(f"❌ 读取失败: {e}"); return
 
-        print("\n" + "✨"*15)
-        print(f"✅ 向量计算完成！")
-        print(f"📂 向量文件: {os.path.abspath(vectors_file)}")
-        print(f"📂 元数据文件: {os.path.abspath(meta_file)}")
-        print("✨"*15)
-    except Exception as e:
-        print(f"❌ 保存失败: {e}")
+        if not new_texts:
+            print("❌ 文件中没有有效文本"); return
+
+        print(f"\n📡 正在获取新向量 (共 {len(new_texts)} 条)...")
+        new_embeddings = get_embeddings(new_texts, api_key, model_name, dimension)
+        new_embeddings = normalize(new_embeddings).astype('float32')
+
+        # 追加合并
+        all_embeddings = np.vstack([existing_vectors, new_embeddings])
+        all_texts = existing_meta['text'].tolist() + new_texts
+
+        # 保存到新文件
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        base_name = os.path.splitext(os.path.basename(input_file))[0]
+        vectors_file = f"{base_name}_vectors_{timestamp}.npy"
+        meta_file = f"{base_name}_meta_{timestamp}.csv"
+
+        try:
+            np.save(vectors_file, all_embeddings)
+            pd.DataFrame({
+                "text": all_texts,
+                "model_name": [model_name] * len(all_texts),
+                "dimension": [dimension] * len(all_texts)
+            }).to_csv(meta_file, index=False, encoding='utf-8')
+
+            print("\n" + "✨"*15)
+            print(f"✅ 增量计算完成！")
+            print(f"📊 新增 {len(new_texts)} 条，总计 {len(all_texts)} 条")
+            print(f"📂 向量文件: {os.path.abspath(vectors_file)}")
+            print(f"📂 元数据文件: {os.path.abspath(meta_file)}")
+            print("✨"*15)
+        except Exception as e:
+            print(f"❌ 保存失败: {e}")
+
+    else:
+        # --- 全量计算 ---
+        print("\n--- 全量计算模式 ---")
+
+        model_name = questionary.text("2. 请输入模型名称:", default="text-embedding-v4").ask()
+        dim_str = questionary.text("3. 请输入维度 (dimension):", default="1024").ask()
+        dimension = int(dim_str) if dim_str.isdigit() else 1024
+
+        input_file = questionary.path("4. 请输入或拖入 Excel 文件路径:").ask()
+        if not input_file or not os.path.exists(input_file):
+            print("❌ 文件不存在"); return
+
+        print("\n⏳ 正在读取 Excel 数据...")
+        try:
+            df = pd.read_excel(input_file, usecols=[0]).dropna()
+            texts = df.iloc[:, 0].astype(str).tolist()
+        except Exception as e:
+            print(f"❌ 读取失败: {e}"); return
+
+        if not texts:
+            print("❌ 文件中没有有效文本"); return
+
+        print(f"📡 正在获取向量 (共 {len(texts)} 条)...")
+        embeddings = get_embeddings(texts, api_key, model_name, dimension)
+        embeddings = normalize(embeddings).astype('float32')
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        base_name = os.path.splitext(os.path.basename(input_file))[0]
+        vectors_file = f"{base_name}_vectors_{timestamp}.npy"
+        meta_file = f"{base_name}_meta_{timestamp}.csv"
+
+        try:
+            np.save(vectors_file, embeddings)
+            pd.DataFrame({
+                "text": texts,
+                "model_name": [model_name] * len(texts),
+                "dimension": [dimension] * len(texts)
+            }).to_csv(meta_file, index=False, encoding='utf-8')
+
+            print("\n" + "✨"*15)
+            print(f"✅ 向量计算完成！")
+            print(f"📂 向量文件: {os.path.abspath(vectors_file)}")
+            print(f"📂 元数据文件: {os.path.abspath(meta_file)}")
+            print("✨"*15)
+        except Exception as e:
+            print(f"❌ 保存失败: {e}")
 
 
 def step_cluster():
