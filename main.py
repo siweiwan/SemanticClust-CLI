@@ -67,7 +67,12 @@ def get_embeddings(texts, api_key, model_name, dimension, batch_size=10, max_tok
         # 截断每条文本
         batch = [truncate_text(t, max_tokens) for t in batch]
 
-        print(f"  处理中... {min(i + batch_size, total)}/{total}")
+        # 进度条
+        progress = min(i + batch_size, total)
+        bar_len = 30
+        filled = int(bar_len * progress / total)
+        bar = '█' * filled + '░' * (bar_len - filled)
+        print(f"\r  [{bar}] {progress}/{total}", end='', flush=True)
 
         try:
             resp = dashscope.TextEmbedding.call(
