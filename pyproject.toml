@@ -3,7 +3,7 @@ name = "semanticclust-cli"
 version = "v1.0"
 description = "文本聚类工具"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
     "dashscope>=1.25.17",
     "numpy>=2.2.6",
