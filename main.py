@@ -622,26 +622,31 @@ def save_results_file(result_df, args_df, output_file):
             args_df.to_csv(csv_file.replace('.csv', '_Args.csv'), index=False, encoding='utf-8-sig')
             return csv_file
 
-    with pd.ExcelWriter(output_file, engine='openpyxl') as writer:
-        for page, start in enumerate(range(0, total, MAX_EXCEL_ROWS), 1):
-            page_df = result_df.iloc[start:start + MAX_EXCEL_ROWS]
-            page_rows = len(page_df)
-            if pages > 1:
-                print(f"  ── 第 {page}/{pages} 页 (共 {page_rows:,} 行) ──")
-            for cstart in range(0, page_rows, WRITE_CHUNK):
-                chunk = page_df.iloc[cstart:cstart + WRITE_CHUNK]
-                first = (cstart == 0)
-                # 表头占一行，后续分块需 +1 偏移，否则会覆盖上一块最后一行
-                chunk.to_excel(writer, sheet_name=f'Result_{page}' if pages > 1 else 'Result',
-                               startrow=0 if first else cstart + 1,
-                               index=False, header=first)
-                done = min(cstart + WRITE_CHUNK, page_rows)
+    # 分页 Excel：openpyxl 流式写入（边写边序列化，进度条真实反映，内存占用远小于普通模式）
+    from openpyxl import Workbook
+    wb = Workbook(write_only=True)
+    for page, start in enumerate(range(0, total, MAX_EXCEL_ROWS), 1):
+        page_df = result_df.iloc[start:start + MAX_EXCEL_ROWS]
+        page_rows = len(page_df)
+        ws = wb.create_sheet(f'Result_{page}' if pages > 1 else 'Result')
+        ws.append(result_df.columns.tolist())  # 表头
+        if pages > 1:
+            print(f"  ── 第 {page}/{pages} 页 (共 {page_rows:,} 行) ──")
+        cols = [page_df[c].tolist() for c in page_df.columns]
+        for i, row in enumerate(zip(*cols), 1):
+            ws.append(row)
+            if i % WRITE_CHUNK == 0 or i == page_rows:
                 bar_len = 30
-                filled = int(bar_len * done / page_rows)
+                filled = int(bar_len * i / page_rows)
                 bar = '█' * filled + '░' * (bar_len - filled)
-                print(f"\r  写入进度 [{bar}] {done:,}/{page_rows:,} 行", end='', flush=True)
-            print()
-        args_df.to_excel(writer, sheet_name='Args', index=False)
+                print(f"\r  写入进度 [{bar}] {i:,}/{page_rows:,} 行", end='', flush=True)
+        print()
+    ws_args = wb.create_sheet('Args')
+    ws_args.append(args_df.columns.tolist())
+    for row in zip(*[args_df[c].tolist() for c in args_df.columns]):
+        ws_args.append(row)
+    print("  正在生成 Excel 文件 (最后一步)...")
+    wb.save(output_file)
     return output_file
 
 
