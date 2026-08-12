@@ -1,6 +1,6 @@
 [project]
 name = "semanticclust-cli"
-version = "v1.2"
+version = "v1.3"
 description = "文本聚类工具"
 readme = "README.md"
 requires-python = ">=3.12"

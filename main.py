@@ -372,6 +372,9 @@ def step_cluster():
         print(f"❌ 保存失败: {e}")
 
 
+MAX_EXCEL_ROWS = 1_048_575  # Excel 单表最大行数 (1048576 含表头)
+
+
 def parse_range_input(text):
     """解析 '1-50, 60-120, 5' 为 1-based 序号集合，支持中文逗号"""
     indices = set()
@@ -581,6 +584,67 @@ def unified_selector(title, texts, color=''):
     return list(sorted(selected))
 
 
+WRITE_CHUNK = 100_000  # 写文件时分块大小，用于刷新进度条
+
+
+def save_results_file(result_df, args_df, output_file):
+    """保存结果：超过 Excel 单表行数上限时，由用户选择分页 Excel 或 CSV（均全量保留，带进度条）"""
+    total = len(result_df)
+    pages = (total + MAX_EXCEL_ROWS - 1) // MAX_EXCEL_ROWS
+
+    # 超过上限时询问格式，两种方案均全量保留，选项写明优劣
+    if pages > 1:
+        print(f"ℹ️ 结果共 {total:,} 对，超过 Excel 单表上限 ({MAX_EXCEL_ROWS:,} 行)，两种保存方式均全量保留:")
+        mode = questionary.select(
+            "选择保存格式:",
+            choices=[
+                questionary.Choice(
+                    "1. Excel 分页 —— 可直接用 Excel 查看全部数据；缺点：文件大、写入慢", value="xlsx"),
+                questionary.Choice(
+                    "2. CSV —— 写入快、体积小、无行数限制；缺点：Excel 打开仅显示前 104 万行（文件本身完整）", value="csv"),
+            ]
+        ).ask()
+        if mode is None:
+            raise RuntimeError("未选择保存格式，已取消保存")
+
+        if mode == "csv":
+            csv_file = output_file.rsplit('.', 1)[0] + '.csv'
+            for cstart in range(0, total, WRITE_CHUNK):
+                chunk = result_df.iloc[cstart:cstart + WRITE_CHUNK]
+                chunk.to_csv(csv_file, mode='a' if cstart else 'w',
+                             header=(cstart == 0), index=False, encoding='utf-8-sig')
+                done = min(cstart + WRITE_CHUNK, total)
+                bar_len = 30
+                filled = int(bar_len * done / total)
+                bar = '█' * filled + '░' * (bar_len - filled)
+                print(f"\r  写入进度 [{bar}] {done:,}/{total:,} 行", end='', flush=True)
+            print()
+            args_df.to_csv(csv_file.replace('.csv', '_Args.csv'), index=False, encoding='utf-8-sig')
+            return csv_file
+
+    with pd.ExcelWriter(output_file, engine='openpyxl') as writer:
+        for page, start in enumerate(range(0, total, MAX_EXCEL_ROWS), 1):
+            page_df = result_df.iloc[start:start + MAX_EXCEL_ROWS]
+            page_rows = len(page_df)
+            if pages > 1:
+                print(f"  ── 第 {page}/{pages} 页 (共 {page_rows:,} 行) ──")
+            for cstart in range(0, page_rows, WRITE_CHUNK):
+                chunk = page_df.iloc[cstart:cstart + WRITE_CHUNK]
+                first = (cstart == 0)
+                # 表头占一行，后续分块需 +1 偏移，否则会覆盖上一块最后一行
+                chunk.to_excel(writer, sheet_name=f'Result_{page}' if pages > 1 else 'Result',
+                               startrow=0 if first else cstart + 1,
+                               index=False, header=first)
+                done = min(cstart + WRITE_CHUNK, page_rows)
+                bar_len = 30
+                filled = int(bar_len * done / page_rows)
+                bar = '█' * filled + '░' * (bar_len - filled)
+                print(f"\r  写入进度 [{bar}] {done:,}/{page_rows:,} 行", end='', flush=True)
+            print()
+        args_df.to_excel(writer, sheet_name='Args', index=False)
+    return output_file
+
+
 def step_similarity():
     """步骤三：余弦相似度"""
     print(f"\n{'='*10} 余弦相似度 {'='*10}\n")
@@ -627,6 +691,10 @@ def step_similarity():
 
     # --- 4. 计算余弦相似度 ---
     print(f"\n⏳ 正在计算 {len(selected_a)} × {len(selected_b)} 相似度矩阵...")
+    expected_pairs = len(selected_a) * len(selected_b) - (len(overlap) if exclude_self else 0)
+    if expected_pairs > MAX_EXCEL_ROWS:
+        pages = (expected_pairs + MAX_EXCEL_ROWS - 1) // MAX_EXCEL_ROWS
+        print(f"ℹ️ 预计 {expected_pairs:,} 对，超过 Excel 单表上限，保存时将自动分 {pages} 页")
     vec_a = embeddings[np.array(selected_a) - 1]
     vec_b = embeddings[np.array(selected_b) - 1]
 
@@ -672,10 +740,8 @@ def step_similarity():
         ], columns=['Parameter', 'Value'])
 
         try:
-            with pd.ExcelWriter(output_file, engine='openpyxl') as writer:
-                result_df.to_excel(writer, sheet_name='Result', index=False)
-                args_df.to_excel(writer, sheet_name='Args', index=False)
-            print(f"✅ 已保存到: {os.path.abspath(output_file)}")
+            save_path = save_results_file(result_df, args_df, output_file)
+            print(f"✅ 已保存到: {os.path.abspath(save_path)}")
             input("\n按回车键返回主菜单...")
         except Exception as e:
             print(f"❌ 保存失败: {e}")
