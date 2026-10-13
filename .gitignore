@@ -50,5 +50,9 @@ wheels/
 .venv
 
 *.npy
+*.sqlite
+*.sqlite-journal
+*.db
+.similarity-*/
 !data-example.xlsx
 .claude/

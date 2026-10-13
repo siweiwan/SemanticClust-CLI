@@ -4,11 +4,16 @@ import numpy as np
 import dashscope
 from sklearn.cluster import KMeans, DBSCAN
 from sklearn.preprocessing import normalize
-from sklearn.metrics.pairwise import cosine_similarity
 import sys
 import os
+import tempfile
+from contextlib import closing
 from datetime import datetime
 from dotenv import load_dotenv, set_key
+from similarity_storage import (
+    MAX_EXCEL_ROWS, compute_similarity, export_results,
+    iter_ranked_results, open_result_database, result_count,
+)
 
 # 配置文件路径
 CONFIG_FILE = ".env"
@@ -372,9 +377,6 @@ def step_cluster():
         print(f"❌ 保存失败: {e}")
 
 
-MAX_EXCEL_ROWS = 1_048_575  # Excel 单表最大行数 (1048576 含表头)
-
-
 def parse_range_input(text):
     """解析 '1-50, 60-120, 5' 为 1-based 序号集合，支持中文逗号"""
     indices = set()
@@ -584,70 +586,26 @@ def unified_selector(title, texts, color=''):
     return list(sorted(selected))
 
 
-WRITE_CHUNK = 100_000  # 写文件时分块大小，用于刷新进度条
+def show_progress(done, total):
+    filled = int(30 * done / total) if total else 30
+    bar = '█' * filled + '░' * (30 - filled)
+    print(f"\r  [{bar}] {done:,}/{total:,} 对", end='', flush=True)
 
 
-def save_results_file(result_df, args_df, output_file):
-    """保存结果：超过 Excel 单表行数上限时，由用户选择分页 Excel 或 CSV（均全量保留，带进度条）"""
-    total = len(result_df)
-    pages = (total + MAX_EXCEL_ROWS - 1) // MAX_EXCEL_ROWS
-
-    # 超过上限时询问格式，两种方案均全量保留，选项写明优劣
-    if pages > 1:
-        print(f"ℹ️ 结果共 {total:,} 对，超过 Excel 单表上限 ({MAX_EXCEL_ROWS:,} 行)，两种保存方式均全量保留:")
-        mode = questionary.select(
-            "选择保存格式:",
-            choices=[
-                questionary.Choice(
-                    "1. Excel 分页 —— 可直接用 Excel 查看全部数据；缺点：文件大、写入慢", value="xlsx"),
-                questionary.Choice(
-                    "2. CSV —— 写入快、体积小、无行数限制；缺点：Excel 打开仅显示前 104 万行（文件本身完整）", value="csv"),
-            ]
-        ).ask()
-        if mode is None:
-            raise RuntimeError("未选择保存格式，已取消保存")
-
-        if mode == "csv":
-            csv_file = output_file.rsplit('.', 1)[0] + '.csv'
-            for cstart in range(0, total, WRITE_CHUNK):
-                chunk = result_df.iloc[cstart:cstart + WRITE_CHUNK]
-                chunk.to_csv(csv_file, mode='a' if cstart else 'w',
-                             header=(cstart == 0), index=False, encoding='utf-8-sig')
-                done = min(cstart + WRITE_CHUNK, total)
-                bar_len = 30
-                filled = int(bar_len * done / total)
-                bar = '█' * filled + '░' * (bar_len - filled)
-                print(f"\r  写入进度 [{bar}] {done:,}/{total:,} 行", end='', flush=True)
-            print()
-            args_df.to_csv(csv_file.replace('.csv', '_Args.csv'), index=False, encoding='utf-8-sig')
-            return csv_file
-
-    # 分页 Excel：openpyxl 流式写入（边写边序列化，进度条真实反映，内存占用远小于普通模式）
-    from openpyxl import Workbook
-    wb = Workbook(write_only=True)
-    for page, start in enumerate(range(0, total, MAX_EXCEL_ROWS), 1):
-        page_df = result_df.iloc[start:start + MAX_EXCEL_ROWS]
-        page_rows = len(page_df)
-        ws = wb.create_sheet(f'Result_{page}' if pages > 1 else 'Result')
-        ws.append(result_df.columns.tolist())  # 表头
-        if pages > 1:
-            print(f"  ── 第 {page}/{pages} 页 (共 {page_rows:,} 行) ──")
-        cols = [page_df[c].tolist() for c in page_df.columns]
-        for i, row in enumerate(zip(*cols), 1):
-            ws.append(row)
-            if i % WRITE_CHUNK == 0 or i == page_rows:
-                bar_len = 30
-                filled = int(bar_len * i / page_rows)
-                bar = '█' * filled + '░' * (bar_len - filled)
-                print(f"\r  写入进度 [{bar}] {i:,}/{page_rows:,} 行", end='', flush=True)
-        print()
-    ws_args = wb.create_sheet('Args')
-    ws_args.append(args_df.columns.tolist())
-    for row in zip(*[args_df[c].tolist() for c in args_df.columns]):
-        ws_args.append(row)
-    print("  正在生成 Excel 文件 (最后一步)...")
-    wb.save(output_file)
-    return output_file
+def select_result_format(total):
+    large = total > MAX_EXCEL_ROWS
+    if large:
+        pages = (total + MAX_EXCEL_ROWS - 1) // MAX_EXCEL_ROWS
+        print(f"ℹ️ 超过 Excel 单表上限，Excel 全量保存需 {pages} 页；推荐 SQLite。")
+    return questionary.select(
+        "选择保存格式（均全量保留）:",
+        choices=[
+            questionary.Choice("SQLite —— 本地单文件，可查询、筛选和再次导出", value='sqlite'),
+            questionary.Choice("Excel —— 可直接查看；大量结果时文件大、写入慢", value='xlsx'),
+            questionary.Choice("CSV —— 便于交换；Excel 打开仍有行数限制", value='csv'),
+        ],
+        default='sqlite' if large else 'xlsx',
+    ).ask()
 
 
 def step_similarity():
@@ -661,14 +619,16 @@ def step_similarity():
     vectors_file, meta_file = files
 
     try:
-        embeddings = np.load(vectors_file)
+        embeddings = np.load(vectors_file, mmap_mode='r')
         meta_df = pd.read_csv(meta_file, encoding='utf-8')
         texts = meta_df['text'].astype(str).tolist()
     except Exception as e:
         print(f"❌ 加载失败: {e}"); return
 
-    if len(texts) != len(embeddings):
+    if embeddings.ndim != 2 or len(texts) != len(embeddings):
         print("❌ 向量数量与文本数量不匹配"); return
+    if not texts:
+        print("❌ 文件中没有有效文本"); return
 
     # 记忆本次选择，供下次启动默认
     set_key(CONFIG_FILE, "LAST_SIM_VECTORS", vectors_file)
@@ -693,64 +653,119 @@ def step_similarity():
             f"两批有 {len(overlap)} 条相同文本，是否排除自身对 (i==j)?",
             default=True
         ).ask()
+        if exclude_self is None:
+            return
 
-    # --- 4. 计算余弦相似度 ---
-    print(f"\n⏳ 正在计算 {len(selected_a)} × {len(selected_b)} 相似度矩阵...")
+    # --- 4. 计算前确定存储方式，避免全量结果驻留内存 ---
     expected_pairs = len(selected_a) * len(selected_b) - (len(overlap) if exclude_self else 0)
-    if expected_pairs > MAX_EXCEL_ROWS:
-        pages = (expected_pairs + MAX_EXCEL_ROWS - 1) // MAX_EXCEL_ROWS
-        print(f"ℹ️ 预计 {expected_pairs:,} 对，超过 Excel 单表上限，保存时将自动分 {pages} 页")
-    vec_a = embeddings[np.array(selected_a) - 1]
-    vec_b = embeddings[np.array(selected_b) - 1]
-
-    sim_matrix = cosine_similarity(vec_a, vec_b)
-
-    results = []
-    for i, idx_a in enumerate(selected_a):
-        for j, idx_b in enumerate(selected_b):
-            if exclude_self and idx_a == idx_b:
-                continue
-            results.append((idx_a, texts[idx_a - 1], idx_b, texts[idx_b - 1], sim_matrix[i, j]))
-
-    if not results:
+    if not expected_pairs:
         print("❌ 排除自身对后没有可展示的结果"); return
-
-    # 全局按相似度降序，附加排名
-    results.sort(key=lambda x: x[4], reverse=True)
+    print(f"\n📊 预计产生 {expected_pairs:,} 个相似度对")
+    should_save = questionary.confirm("是否保存全量结果到文件?", default=True).ask()
+    if should_save is None:
+        return
+    mode = select_result_format(expected_pairs) if should_save else None
+    if should_save and mode is None:
+        return
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    args = {
+        'VectorsFile': os.path.abspath(vectors_file),
+        'MetaFile': os.path.abspath(meta_file),
+        'Selection_A': format_selection(selected_a),
+        'Selection_B': format_selection(selected_b),
+        'ProcessTime': timestamp,
+    }
+    for column in ('model_name', 'dimension'):
+        if column in meta_df.columns and not meta_df.empty:
+            args[column] = meta_df[column].iloc[0]
+    print(f"\n⏳ 正在分块计算 {len(selected_a)} × {len(selected_b)} 相似度...")
+    save_path = None
+    try:
+        if mode is None:
+            summary = compute_similarity(
+                embeddings, texts, selected_a, selected_b, exclude_self,
+                progress=show_progress,
+            )
+        elif mode == 'sqlite':
+            save_path = f"SimilarityResult_{timestamp}.sqlite"
+            summary = compute_similarity(
+                embeddings, texts, selected_a, selected_b, exclude_self,
+                database_file=save_path, args=args, progress=show_progress,
+            )
+        else:
+            # Excel/CSV 也通过磁盘中间结果排序，不再创建全量 DataFrame。
+            with tempfile.TemporaryDirectory(prefix='.similarity-', dir='.') as directory:
+                database_file = os.path.join(directory, 'results.sqlite')
+                summary = compute_similarity(
+                    embeddings, texts, selected_a, selected_b, exclude_self,
+                    database_file=database_file, args=args, progress=show_progress,
+                )
+                print('\n⏳ 正在按全局排名导出...')
+                save_path = export_results(
+                    database_file, f"SimilarityResult_{timestamp}.{mode}",
+                    progress=show_progress,
+                )
+    except Exception as e:
+        print(f"\n❌ 计算或保存失败: {e}")
+        input("\n按回车键返回主菜单...")
+        return
 
     # --- 5. 预览全局 Top 10 ---
     print("\n" + "=" * 90)
     print("全局最相似 Top 10 (相似度降序):")
-    for rank, (idx_a, text_a, idx_b, text_b, sim) in enumerate(results[:10], 1):
+    for rank, (idx_a, idx_b, sim) in enumerate(summary.top_pairs, 1):
+        text_a, text_b = texts[idx_a - 1], texts[idx_b - 1]
         ta = text_a[:26] + "…" if len(text_a) > 27 else text_a
         tb = text_b[:26] + "…" if len(text_b) > 27 else text_b
         print(f"  #{rank:<3} {sim:.4f}  [{idx_a}]{ta} → [{idx_b}]{tb}")
     print("=" * 90)
-    print(f"共 {len(results)} 个相似度对" + (" (已排除自身对)" if exclude_self else ""))
+    print(f"共 {summary.count:,} 个相似度对" + (" (已排除自身对)" if exclude_self else ""))
+    if save_path:
+        print(f"✅ 已保存到: {os.path.abspath(save_path)}")
+        if mode == 'sqlite':
+            print('💡 主菜单「查看/导出 SQLite 结果」可预览和导出；数据库 Result 视图含全局 Rank。')
+        input("\n按回车键返回主菜单...")
 
-    # --- 6. 保存结果 ---
-    if questionary.confirm("是否保存结果到文件?", default=True).ask():
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_file = f"SimilarityResult_{timestamp}.xlsx"
 
-        result_df = pd.DataFrame(results, columns=['ID_A', 'Text_A', 'ID_B', 'Text_B', 'Similarity'])
-        result_df['Rank'] = range(1, len(results) + 1)
-        args_df = pd.DataFrame([
-            ['VectorsFile', vectors_file],
-            ['MetaFile', meta_file],
-            ['Count_A', len(selected_a)],
-            ['Count_B', len(selected_b)],
-            ['ExcludeSelf', exclude_self],
-            ['ProcessTime', timestamp],
-        ], columns=['Parameter', 'Value'])
-
-        try:
-            save_path = save_results_file(result_df, args_df, output_file)
-            print(f"✅ 已保存到: {os.path.abspath(save_path)}")
-            input("\n按回车键返回主菜单...")
-        except Exception as e:
-            print(f"❌ 保存失败: {e}")
-            input("\n按回车键返回主菜单...")
+def step_result_export():
+    """预览已有数据库的 Top 10，按需导出前 N 名或全部结果。"""
+    database_file = questionary.path("请输入 SQLite 结果文件路径 (.sqlite/.db):").ask()
+    if not database_file:
+        return
+    try:
+        with closing(open_result_database(database_file)) as connection:
+            total = result_count(connection)
+            print(f"\n📊 共 {total:,} 个相似度对，全局 Top 10:")
+            for idx_a, text_a, idx_b, text_b, score, rank in iter_ranked_results(connection, 10):
+                print(f"  #{rank:<3} {score:.4f}  [{idx_a}]{text_a[:26]} → [{idx_b}]{text_b[:26]}")
+        mode = questionary.select(
+            "选择操作:",
+            choices=[questionary.Choice('导出 Excel', value='xlsx'),
+                     questionary.Choice('导出 CSV', value='csv'),
+                     questionary.Choice('返回主菜单', value='back')],
+        ).ask()
+        if mode in (None, 'back'):
+            return
+        count_text = questionary.text(
+            "导出前多少名？输入 all 导出全部:", default='1000',
+            validate=lambda value: value.strip().lower() == 'all' or
+            (value.strip().isdigit() and int(value.strip()) > 0) or '请输入正整数或 all',
+        ).ask()
+        if count_text is None:
+            return
+        limit = None if count_text.strip().lower() == 'all' else int(count_text.strip())
+        export_total = total if limit is None else min(total, limit)
+        if mode == 'xlsx' and export_total > MAX_EXCEL_ROWS:
+            pages = (export_total + MAX_EXCEL_ROWS - 1) // MAX_EXCEL_ROWS
+            print(f"ℹ️ 本次 Excel 全量导出将分 {pages} 页，文件可能较大。")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        output_file = f"SimilarityExport_{timestamp}.{mode}"
+        save_path = export_results(database_file, output_file, limit, show_progress)
+        print(f"\n✅ 已保存到: {save_path}")
+        input("\n按回车键返回主菜单...")
+    except Exception as e:
+        print(f"\n❌ 查看或导出失败: {e}")
+        input("\n按回车键返回主菜单...")
 
 
 def main():
@@ -763,6 +778,7 @@ def main():
                 questionary.Choice("1. 向量计算 (Excel → 向量文件)", value="embed"),
                 questionary.Choice("2. 文本聚类 (向量文件 → 结果)", value="cluster"),
                 questionary.Choice("3. 余弦相似度", value="similarity"),
+                questionary.Choice("4. 查看/导出 SQLite 结果", value="result_export"),
                 questionary.Choice("q. 退出", value="quit"),
             ]
         ).ask()
@@ -779,6 +795,8 @@ def main():
             step_embed()
         elif mode == "cluster":
             step_cluster()
+        elif mode == "result_export":
+            step_result_export()
         else:
             step_similarity()
 

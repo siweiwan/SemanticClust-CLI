@@ -1,6 +1,6 @@
 # SemanticClust-CLI
 
-文本语义聚类交互工具（分三步执行）。
+文本语义聚类交互工具，支持向量计算、文本聚类、余弦相似度及结果查看/导出。
 
 ## 环境要求
 
@@ -19,7 +19,7 @@ uv run python main.py
 
 ## 使用流程
 
-程序分为三个步骤，可连续使用，按 `q` 退出：
+主菜单提供以下操作，可连续使用，按 `q` 退出：
 
 ### 步骤一：向量计算
 
@@ -50,10 +50,46 @@ uv run python main.py
    - `list [页码]`：分页预览文本（回车翻页）；`search 关键词`：定位文本序号
    - `done`：完成选择
 4. 两批有相同文本时自动提示是否排除自身对 (i==j)
-5. 计算余弦相似度矩阵，终端展示**全局最相似 Top 10**（降序）
-6. 保存结果（分块写入并显示**实时进度条**）：
-   - 未超限（≤ 104 万对）：Excel `Result` sheet（全量长表 + 全局排名 Rank），`Args` sheet（记录参数）
-   - 超过 Excel 单表上限时：可选 **Excel 分页**（每页 ≤ 104 万行，可直接用 Excel 查看）或 **CSV**（写入快、体积小），两种方式均全量保留，选项注明优劣
+5. 计算前选择是否保存，以及 **SQLite / Excel / CSV** 格式；超过 Excel 单表上限时默认推荐 SQLite
+6. 按 256 × 256 配对分块计算，显示实时进度，终端展示**全局最相似 Top 10**（降序）；不保存时仅保留 Top 10，不创建结果文件
+7. 保存方式均保留全部配对：
+   - **SQLite（`.sqlite`）**：原文按 ID 单独保存，配对表只存两个 ID 和相似度；本地单文件，可再次查看、导出，无需数据库服务
+   - **Excel**：全量长表 + 全局排名 `Rank`，超限时自动分页，每页最多 1,048,575 条数据；`Args` sheet 记录参数
+   - **CSV**：全量长表 + 全局排名，参数保存在同名 `_Args.csv`；Excel 打开 CSV 仍有行数限制
+
+### 查看/导出 SQLite 结果
+
+1. 主菜单选择「查看/导出 SQLite 结果」
+2. 输入已生成的 `.sqlite` 文件路径，预览全局 Top 10
+3. 选择 Excel 或 CSV，输入要导出的前 N 名（默认 1000），或输入 `all` 导出全部
+4. 导出结果按相似度降序排列；同分时按 `ID_A`、`ID_B` 升序排列，排名为连续序号
+
+相似度在排序和保存前限制到 `[-1, 1]`，消除浮点舍入导致的微小超界（例如 `1.0000006`）。已有结果文件不会自动改写。
+
+SQLite 文件包含 `Texts`（原文）、`Similarities`（全部配对）、`Args`（来源、选择范围、模型配置、数量等参数），以及兼容长表字段的 `Result` 视图。可使用支持 SQLite 的工具查询：
+
+```sql
+-- 前 100 个配对及全局排名
+SELECT * FROM Result ORDER BY Rank LIMIT 100;
+
+-- 查询指定文本的高相似度匹配（适合先筛选配对，再关联原文）
+SELECT s.ID_A, a.Text AS Text_A, s.ID_B, b.Text AS Text_B, s.Similarity
+FROM Similarities AS s
+JOIN Texts AS a ON a.ID = s.ID_A
+JOIN Texts AS b ON b.ID = s.ID_B
+WHERE s.ID_A = 1 AND s.Similarity >= 0.8
+ORDER BY s.Similarity DESC, s.ID_B;
+```
+
+相似度计算使用内存映射加载向量，不再创建完整配对矩阵、全量列表或 DataFrame。Excel/CSV 使用临时 SQLite 文件完成排序并流式导出，需要额外磁盘空间；SQLite 的索引建立和全局排名查询也需要时间。全量比较的计算量和结果条数仍随两批数量的乘积增长，SQLite 文件不保证比压缩后的 Excel 更小。相同原文但不同 ID 仍保留为不同文本，`(A, B)` 和 `(B, A)` 均保留，仅按选项排除自身对。
+
+新结果使用唯一临时文件生成，完成后才发布最终文件；失败或 Ctrl+C 时清理临时结果，已有同名文件不会覆盖。本版优化针对余弦相似度，聚类导出流程保持原有行为。
+
+## 验证
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
 
 ## 增量计算说明
 
